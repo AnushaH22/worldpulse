@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WorldPulse | Earthquakes</title>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: #070e1b;
+      color: #f0f5ff;
+      font: 16px system-ui, sans-serif;
+    }
+
+    #globe { position: fixed; inset: 0; }
+
+    header, aside {
+      position: absolute;
+      z-index: 1;
+      width: min(340px, calc(100% - 32px));
+      padding: 14px 18px;
+      background: #101c30;
+      border: 1px solid #354766;
+      border-radius: 12px;
+    }
+
+    header { top: 16px; left: 16px; }
+    aside { bottom: 16px; left: 16px; }
+    h1 { font-size: 1.35rem; margin: 0 0 6px; }
+    h2 { font-size: 1rem; margin: 0 0 6px; }
+    p { margin: 6px 0 0; color: #c3d1e8; }
+    a { color: #9bd8ff; }
+
+    .filter {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    select {
+      font: inherit;
+      color: #f0f5ff;
+      background: #172640;
+      border: 1px solid #52698c;
+      border-radius: 6px;
+      padding: 4px 8px;
+    }
+
+    select:focus-visible {
+      outline: 2px solid #9bd8ff;
+      outline-offset: 2px;
+    }
+  </style>
+
+  <script defer src="https://cdn.jsdelivr.net/npm/globe.gl"></script>
+</head>
+<body>
+  <div id="globe" aria-label="Interactive earthquake globe"></div>
+
+  <header>
+    <h1>WorldPulse</h1>
+    <p>USGS earthquakes · Past 24 hours</p>
+
+    <div class="filter">
+      <label for="magnitude-filter">Minimum magnitude:</label>
+      <select id="magnitude-filter" disabled>
+        <option value="all">All</option>
+        <option value="2.5">M2.5+</option>
+        <option value="4.5">M4.5+</option>
+      </select>
+    </div>
+
+    <p id="status" role="status">Loading globe and earthquake feed…</p>
+  </header>
+
+  <aside aria-label="Selected earthquake" aria-live="polite">
+    <h2 id="place">Select an earthquake</h2>
+    <p id="details">Drag to rotate, scroll to zoom, and click an orange marker.</p>
+    <a id="source" hidden>View event on USGS</a>
+  </aside>
+
+  <script>
+    const FEED_URL =
+      "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/all_day.geojson";
+    const EARTH_TEXTURE =
+      "https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-night.jpg";
+
+    const statusEl = document.getElementById("status");
+    const placeEl = document.getElementById("place");
+    const detailsEl = document.getElementById("details");
+    const sourceEl = document.getElementById("source");
+    const filterEl = document.getElementById("magnitude-filter");
+
+    function clearSourceLink() {
+      sourceEl.hidden = true;
+      sourceEl.removeAttribute("href");
+    }
+
+    function selectQuake(quake) {
+      placeEl.textContent = quake.place;
+
+      const magnitude = Number.isFinite(quake.mag)
+        ? `M${quake.mag}`
+        : "Magnitude unknown";
+
+      const depth = Number.isFinite(quake.depth)
+        ? `${quake.depth.toFixed(1)} km deep`
+        : "Depth unknown";
+
+      detailsEl.textContent =
+        `${magnitude} · ${depth} · ` +
+        `Lat ${quake.lat.toFixed(2)}, Lon ${quake.lng.toFixed(2)}`;
+
+      clearSourceLink();
+
+      try {
+        const url = new URL(quake.url);
+        if (url.origin === "https://earthquake.usgs.gov") {
+          sourceEl.href = url.href;
+          sourceEl.hidden = false;
+        }
+      } catch {
+        // This event has no usable source URL.
+      }
+    }
+
+    async function start() {
+      let globe;
+
+      try {
+        globe = new Globe(document.getElementById("globe"), {
+          waitForGlobeReady: false
+        })
+          .backgroundColor("#070e1b")
+          .globeImageUrl(EARTH_TEXTURE)
+          .pointLat("lat")
+          .pointLng("lng")
+          .pointColor(() => "#ffad56")
+          .pointAltitude(0.018)
+          .pointRadius(0.42)
+          .pointsMerge(false)
+          .onPointClick(selectQuake);
+
+        globe.pointOfView({ lat: 32, lng: -125, altitude: 2.25 });
+
+        function resizeGlobe() {
+          globe.width(window.innerWidth).height(window.innerHeight);
+        }
+
+        resizeGlobe();
+        window.addEventListener("resize", resizeGlobe);
+      } catch (error) {
+        statusEl.textContent =
+          "Could not start the globe. Check your internet connection and browser WebGL support.";
+        console.error(error);
+        return;
+      }
+
+      try {
+        const response = await fetch(FEED_URL, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(15000)
+        });
+
+        if (!response.ok) {
+          throw new Error(`USGS returned HTTP ${response.status}`);
+        }
+
+        const feed = await response.json();
+        const quakes = [];
+
+        for (const event of feed.features) {
+          const props = event.properties;
+
+          if (props?.type !== "earthquake" || event.geometry?.type !== "Point") {
+            continue;
+          }
+
+          // GeoJSON coordinates are longitude, latitude, then depth.
+          const [lng, lat, depth] = event.geometry.coordinates;
+          if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+
+          quakes.push({
+            lat,
+            lng,
+            depth,
+            mag: props.mag,
+            place: props.place || "Location unavailable",
+            url: props.url,
+            time: props.time
+          });
+        }
+
+        quakes.sort((a, b) => b.time - a.time);
+
+        function applyMagnitudeFilter() {
+          const minimum = filterEl.value;
+          const filtered = minimum === "all"
+            ? quakes
+            : quakes.filter(
+                (quake) => Number.isFinite(quake.mag) && quake.mag >= Number(minimum)
+              );
+
+          globe.pointsData(filtered);
+          statusEl.textContent =
+            `Showing ${filtered.length} of ${quakes.length} earthquakes`;
+
+          placeEl.textContent = "Select an earthquake";
+          clearSourceLink();
+
+          if (quakes.length === 0) {
+            detailsEl.textContent = "No earthquakes returned by the feed.";
+          } else if (filtered.length === 0) {
+            detailsEl.textContent = "No earthquakes match this filter. Try a lower minimum.";
+          } else {
+            detailsEl.textContent = "Drag to rotate, scroll to zoom, and click an orange marker.";
+          }
+        }
+
+        filterEl.value = "all";
+        applyMagnitudeFilter();
+        filterEl.addEventListener("change", applyMagnitudeFilter);
+        filterEl.disabled = false;
+
+        if (quakes.length > 0) {
+          const latest = quakes[0];
+          globe.pointOfView(
+            { lat: latest.lat, lng: latest.lng, altitude: 2.25 },
+            800
+          );
+        }
+      } catch (error) {
+        statusEl.textContent =
+          "Could not load USGS data. Reload the page to try again.";
+        console.error(error);
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", start);
+  </script>
+</body>
+</html>
+
