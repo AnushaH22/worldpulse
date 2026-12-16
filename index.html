@@ -55,6 +55,38 @@
       outline: 2px solid #9bd8ff;
       outline-offset: 2px;
     }
+
+    #recent-heading { margin-top: 14px; }
+
+    #recent-quakes {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      max-height: 220px;
+      overflow-y: auto;
+    }
+
+    #recent-quakes li + li { margin-top: 4px; }
+
+    #recent-quakes button {
+      width: 100%;
+      padding: 7px 9px;
+      text-align: left;
+      font: inherit;
+      font-size: 0.875rem;
+      color: #f0f5ff;
+      background: #172640;
+      border: 1px solid #354766;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+
+    #recent-quakes button:hover { background: #233856; }
+
+    #recent-quakes button:focus-visible {
+      outline: 2px solid #9bd8ff;
+      outline-offset: -2px;
+    }
   </style>
 
   <script defer src="https://cdn.jsdelivr.net/npm/globe.gl"></script>
@@ -76,11 +108,16 @@
     </div>
 
     <p id="status" role="status">Loading globe and earthquake feed…</p>
+
+    <section aria-labelledby="recent-heading">
+      <h2 id="recent-heading">Recent earthquakes</h2>
+      <ul id="recent-quakes"></ul>
+    </section>
   </header>
 
   <aside aria-label="Selected earthquake" aria-live="polite">
     <h2 id="place">Select an earthquake</h2>
-    <p id="details">Drag to rotate, scroll to zoom, and click an orange marker.</p>
+    <p id="details">Drag to rotate, scroll to zoom, or select an earthquake.</p>
     <a id="source" hidden>View event on USGS</a>
   </aside>
 
@@ -95,25 +132,26 @@
     const detailsEl = document.getElementById("details");
     const sourceEl = document.getElementById("source");
     const filterEl = document.getElementById("magnitude-filter");
+    const recentList = document.getElementById("recent-quakes");
 
     function clearSourceLink() {
       sourceEl.hidden = true;
       sourceEl.removeAttribute("href");
     }
 
+    function magnitudeLabel(magnitude) {
+      return Number.isFinite(magnitude) ? `M${magnitude}` : "Magnitude unknown";
+    }
+
     function selectQuake(quake) {
       placeEl.textContent = quake.place;
-
-      const magnitude = Number.isFinite(quake.mag)
-        ? `M${quake.mag}`
-        : "Magnitude unknown";
 
       const depth = Number.isFinite(quake.depth)
         ? `${quake.depth.toFixed(1)} km deep`
         : "Depth unknown";
 
       detailsEl.textContent =
-        `${magnitude} · ${depth} · ` +
+        `${magnitudeLabel(quake.mag)} · ${depth} · ` +
         `Lat ${quake.lat.toFixed(2)}, Lon ${quake.lng.toFixed(2)}`;
 
       clearSourceLink();
@@ -126,6 +164,35 @@
         }
       } catch {
         // This event has no usable source URL.
+      }
+    }
+
+    function renderRecentQuakes(globe, quakes, emptyMessage) {
+      recentList.replaceChildren();
+
+      if (quakes.length === 0) {
+        const item = document.createElement("li");
+        item.textContent = emptyMessage;
+        recentList.append(item);
+        return;
+      }
+
+      for (const quake of quakes.slice(0, 5)) {
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = `${magnitudeLabel(quake.mag)} · ${quake.place}`;
+
+        button.addEventListener("click", () => {
+          globe.pointOfView(
+            { lat: quake.lat, lng: quake.lng, altitude: 1.5 },
+            900
+          );
+          selectQuake(quake);
+        });
+
+        item.append(button);
+        recentList.append(item);
       }
     }
 
@@ -176,13 +243,14 @@
 
         for (const event of feed.features) {
           const props = event.properties;
+          const geometry = event.geometry;
 
-          if (props?.type !== "earthquake" || event.geometry?.type !== "Point") {
+          if (props?.type !== "earthquake" || geometry?.type !== "Point") {
             continue;
           }
 
           // GeoJSON coordinates are longitude, latitude, then depth.
-          const [lng, lat, depth] = event.geometry.coordinates;
+          const [lng, lat, depth] = geometry.coordinates;
           if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
 
           quakes.push({
@@ -206,20 +274,20 @@
                 (quake) => Number.isFinite(quake.mag) && quake.mag >= Number(minimum)
               );
 
+          const emptyMessage = quakes.length === 0
+            ? "No earthquakes returned by the feed."
+            : "No earthquakes match this filter. Try a lower minimum.";
+
           globe.pointsData(filtered);
+          renderRecentQuakes(globe, filtered, emptyMessage);
           statusEl.textContent =
             `Showing ${filtered.length} of ${quakes.length} earthquakes`;
 
           placeEl.textContent = "Select an earthquake";
+          detailsEl.textContent = filtered.length
+            ? "Drag to rotate, scroll to zoom, or select an earthquake."
+            : emptyMessage;
           clearSourceLink();
-
-          if (quakes.length === 0) {
-            detailsEl.textContent = "No earthquakes returned by the feed.";
-          } else if (filtered.length === 0) {
-            detailsEl.textContent = "No earthquakes match this filter. Try a lower minimum.";
-          } else {
-            detailsEl.textContent = "Drag to rotate, scroll to zoom, and click an orange marker.";
-          }
         }
 
         filterEl.value = "all";
